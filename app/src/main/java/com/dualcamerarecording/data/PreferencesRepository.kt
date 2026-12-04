@@ -240,7 +240,9 @@ class PreferencesRepository(context: Context) {
         private const val KEY_REAR_BITRATE = "rear_bitrate"
 
         private const val KEY_SHOW_COMPAT_ALERT = "show_compat_alert"
-        private const val KEY_INCOMPATIBLE_PAIRS = "incompatible_camera_pairs"
+        // v2: the v1 set also held pairs that failed for temporary reasons (camera used by
+        // another app, missing permission, too many streams per camera) and is discarded.
+        private const val KEY_INCOMPATIBLE_PAIRS = "incompatible_camera_pairs_v2"
 
         /** Default AAC bitrate in kbps, matching MicGainLevelerApp. */
         const val DEFAULT_AUDIO_BITRATE_KBPS = 128

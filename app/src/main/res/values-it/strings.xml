@@ -36,6 +36,7 @@
     <string name="stop_recording">Ferma</string>
     <string name="recording_in_progress">Registrazione...</string>
     <string name="recording_started">Registrazione avviata</string>
+    <string name="recording_resolution_reduced">Questo telefono non può registrare entrambe le fotocamere alla risoluzione scelta: registrazione a una risoluzione più bassa</string>
     <string name="recording_stopped">Registrazione fermata</string>
     <string name="recording_elapsed_default">00:00</string>
     <string name="recorded_files">Salvato: %1$s</string>

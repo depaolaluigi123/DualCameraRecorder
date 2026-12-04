@@ -25,9 +25,17 @@ object CameraCapabilities {
      * Largest preview stream. The previews are shown in cards / half the screen, so a
      * bigger stream only costs ISP bandwidth — and running two cameras with full-sensor
      * preview streams is exactly what made some camera pairs fail to configure.
+     *
+     * 720p is also the preview size Android guarantees for concurrent cameras
+     * (`s720p` in the concurrent stream combinations of [CameraManager.getConcurrentCameraIds]):
+     * 1280x720 for 16:9, 960x720 for 4:3.
      */
     private const val PREVIEW_MAX_WIDTH = 1280
-    private const val PREVIEW_MAX_HEIGHT = 960
+    private const val PREVIEW_MAX_HEIGHT = 720
+
+    /** Largest stream size guaranteed for the second output of concurrent cameras (`s1440p`). */
+    const val CONCURRENT_MAX_WIDTH = 1920
+    const val CONCURRENT_MAX_HEIGHT = 1440
 
     /**
      * Qualcomm vendor table of `[width, height, minFps, maxFps]` rows: the rates the sensor
@@ -65,6 +73,120 @@ object CameraCapabilities {
             ?: sizes.minByOrNull { it.width * it.height }
             ?: Size(PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
     }
+
+    // ----------------------------------------------------------------------------------
+    // Concurrent cameras (Android 11+)
+    // ----------------------------------------------------------------------------------
+
+    @Volatile
+    private var concurrentSets: List<Set<String>>? = null
+
+    /**
+     * Camera id sets the device declares it can stream at the same time
+     * ([CameraManager.getConcurrentCameraIds], Android 11+). Empty below Android 11 or when
+     * the device declares nothing (then only trying a pair tells whether it works).
+     */
+    fun concurrentCameraSets(cm: CameraManager): List<Set<String>> {
+        concurrentSets?.let { return it }
+        val sets = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                cm.concurrentCameraIds.map { it.toSet() }
+            } catch (e: Exception) {
+                Log.w(TAG, "getConcurrentCameraIds failed: ${e.message}")
+                emptyList()
+            }
+        } else emptyList()
+        Log.i(TAG, "Declared concurrent camera sets: $sets")
+        concurrentSets = sets
+        return sets
+    }
+
+    /** True when the device declares (front, rear) as a camera pair that can stream together. */
+    fun isDeclaredConcurrentPair(cm: CameraManager, frontId: String, rearId: String): Boolean =
+        concurrentCameraSets(cm).any { frontId in it && rearId in it }
+
+    /**
+     * True when the device declares concurrent camera sets and (front, rear) is in none of
+     * them: on such devices an undeclared pair is very unlikely to work.
+     */
+    fun isUndeclaredConcurrentPair(cm: CameraManager, frontId: String, rearId: String): Boolean {
+        val sets = concurrentCameraSets(cm)
+        return sets.isNotEmpty() && sets.none { frontId in it && rearId in it }
+    }
+
+    /**
+     * Asks the camera service whether the two cameras can run sessions with these outputs
+     * at the same time (each camera: one preview stream of [frontPreview] / [rearPreview]
+     * and, when non-null, one encoder stream of [frontRecord] / [rearRecord]).
+     *
+     * Returns null when the answer is unknown (Android < 11, pair not declared concurrent,
+     * or the query is not implemented by the HAL). Only called with the camera permission
+     * granted (the cameras are open); a SecurityException is caught like any failure.
+     */
+    @android.annotation.SuppressLint("MissingPermission")
+    fun isConcurrentConfigurationSupported(
+        cm: CameraManager,
+        frontId: String,
+        frontPreview: Size,
+        frontRecord: Size?,
+        rearId: String,
+        rearPreview: Size,
+        rearRecord: Size?
+    ): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (!isDeclaredConcurrentPair(cm, frontId, rearId)) return null
+        val textures = mutableListOf<SurfaceTexture>()
+        val surfaces = mutableListOf<android.view.Surface>()
+        fun output(size: Size): android.hardware.camera2.params.OutputConfiguration {
+            val texture = SurfaceTexture(false).apply { setDefaultBufferSize(size.width, size.height) }
+            textures += texture
+            val surface = android.view.Surface(texture)
+            surfaces += surface
+            return android.hardware.camera2.params.OutputConfiguration(surface)
+        }
+        return try {
+            val executor = java.util.concurrent.Executor { it.run() }
+            val callback = object : android.hardware.camera2.CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: android.hardware.camera2.CameraCaptureSession) {}
+                override fun onConfigureFailed(session: android.hardware.camera2.CameraCaptureSession) {}
+            }
+            fun config(preview: Size, record: Size?) = android.hardware.camera2.params.SessionConfiguration(
+                android.hardware.camera2.params.SessionConfiguration.SESSION_REGULAR,
+                listOfNotNull(output(preview), record?.let { output(it) }),
+                executor,
+                callback
+            )
+            val supported = cm.isConcurrentSessionConfigurationSupported(
+                mapOf(frontId to config(frontPreview, frontRecord), rearId to config(rearPreview, rearRecord))
+            )
+            Log.i(TAG, "Concurrent config $frontId(preview $frontPreview, record $frontRecord) + " +
+                "$rearId(preview $rearPreview, record $rearRecord): supported=$supported")
+            supported
+        } catch (e: Exception) {
+            // UnsupportedOperationException / IllegalArgumentException / CameraAccessException.
+            Log.w(TAG, "isConcurrentSessionConfigurationSupported failed: ${e.message}")
+            null
+        } finally {
+            surfaces.forEach { it.release() }
+            textures.forEach { it.release() }
+        }
+    }
+
+    /**
+     * Largest encoder size of [aspect] within the concurrent guarantee (`s1440p`) that the
+     * camera supports, or null if there is none.
+     */
+    fun concurrentSafeRecordingSize(cm: CameraManager, cameraId: String, aspect: AspectRatio): Size? {
+        val sizes = characteristics(cm, cameraId)?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(MediaCodec::class.java)?.toList().orEmpty()
+            .filter { it.width <= CONCURRENT_MAX_WIDTH && it.height <= CONCURRENT_MAX_HEIGHT }
+        return sizes.filter { aspect.matches(it.width, it.height) }.maxByOrNull { it.width * it.height }
+    }
+
+    /** Hardware level is LEGACY (camera1 emulation: no surface sharing, rarely two cameras). */
+    fun isLegacy(cm: CameraManager, cameraId: String): Boolean =
+        characteristics(cm, cameraId)?.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL) ==
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
 
     /** True when the camera can stream [size] to a video encoder surface. */
     fun isRecordingSizeSupported(cm: CameraManager, cameraId: String, size: Size): Boolean {

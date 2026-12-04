@@ -388,14 +388,16 @@ class DualCameraRecorder {
             rearController = rear
         }
 
+        var frontReadyBeforeRear = false
         try {
             front.openCamera()
             waitReady(gen, front, frontWatch, OPEN_TIMEOUT_MS)
+            frontReadyBeforeRear = front.isReady() && !frontWatch.failed
             if (openRear) {
                 rear.openCamera()
                 waitReady(gen, rear, rearWatch, OPEN_TIMEOUT_MS)
             }
-            if (front.isReady() && rear.isReady()) {
+            if (openRear && frontReadyBeforeRear && !rearWatch.failed) {
                 // A conflicting open may evict the first camera shortly after.
                 sleepChecking(gen, SETTLE_MS)
             }
@@ -411,8 +413,12 @@ class DualCameraRecorder {
         }
         val frontOk = front.isReady() && !frontWatch.failed
         val rearOk = openRear && rear.isReady() && !rearWatch.failed
-        // The rear open failed for a reason tied to the pair while the front was fine.
-        val structural = openRear && !frontWatch.failed && isStructural(rearWatch)
+        // The pair cannot run together: the rear open failed for a reason tied to the pair
+        // while the front was fine, or opening the rear evicted the (working) front camera.
+        val rearRefused = !frontWatch.failed && isStructural(rearWatch)
+        val frontEvicted = frontReadyBeforeRear && isEviction(frontWatch)
+        val structural = openRear && (rearRefused || frontEvicted)
+        if (frontEvicted) Log.w(TAG, "Opening rear $rearId evicted front $frontId (code ${frontWatch.code})")
         val reason = listOfNotNull(
             frontWatch.takeIf { it.failed }?.let { "front $frontId: ${it.message} (${it.code})" },
             rearWatch.takeIf { it.failed }?.let { "rear $rearId: ${it.message} (${it.code})" },
@@ -423,10 +429,22 @@ class DualCameraRecorder {
         return OpenResult(frontOk, rearOk, structural, reason, rearWatch.code)
     }
 
+    /**
+     * The second camera failed for a reason tied to running two cameras: too many cameras
+     * open, or the stream configuration refused while the other camera streams. Missing
+     * permission, a camera used by another app or a camera that cannot be opened at all
+     * are NOT pair problems and must not be remembered as such.
+     */
     private fun isStructural(watch: OpenWatch): Boolean = watch.failed && (
         watch.code == CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE ||
-            watch.code == CameraController.ERROR_DISCONNECTED ||
-            watch.code == -1
+            watch.code == CameraController.ERROR_CONFIGURE_FAILED
+        )
+
+    /** The first camera was taken away (disconnected / in use) after the second one opened. */
+    private fun isEviction(watch: OpenWatch): Boolean = watch.failed && (
+        watch.code == CameraController.ERROR_DISCONNECTED ||
+            watch.code == CameraDevice.StateCallback.ERROR_CAMERA_IN_USE ||
+            watch.code == CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE
         )
 
     private fun createController(
@@ -540,10 +558,17 @@ class DualCameraRecorder {
         }
 
         val landscape = screenOrientation.isLandscape
-        val frontSpec = videoSpecFor(cm, frontId, frontConfig)
+        reducedForConcurrency = false
+        var frontSpec = videoSpecFor(cm, frontId, frontConfig)
         // A pair that cannot run together records the front camera only.
         val recordRear = !rearDisabled
-        val rearSpec = if (recordRear) videoSpecFor(cm, rearId, rearConfig) else null
+        var rearSpec = if (recordRear) videoSpecFor(cm, rearId, rearConfig) else null
+        if (rearSpec != null) {
+            fitConcurrentRecording(cm, frontId, frontSpec, rearId, rearSpec, frontConfig, rearConfig)?.let {
+                frontSpec = it.first
+                rearSpec = it.second
+            }
+        }
         frontState.fps = frontSpec.fps
         rearSpec?.let { rearState.fps = it.fps }
         val audioSpec = audioSpecFor(micCapture, audioSampleRateHz, audioBitrateKbps)
@@ -598,10 +623,8 @@ class DualCameraRecorder {
                     if (gen != generation.get()) return@Thread
                     if (!result.frontOk) session.markCameraFailed(isFront = true)
                     if (!result.rearOk) session.markCameraFailed(isFront = false)
-                    if (result.structuralFailure) {
-                        rearDisabled = true
-                        mainHandler.post { onPairIncompatible?.invoke(frontId, rearId) }
-                    }
+                    // A failure here is not remembered as a pair incompatibility: the
+                    // encoder streams (large sizes) may be the cause, not the pair itself.
                     if (!result.frontOk || !result.rearOk) {
                         singleCameraMode = true
                         Log.w(TAG, "Recording camera problem: ${result.reason}")
@@ -719,6 +742,55 @@ class DualCameraRecorder {
         MediaCapabilities.maxVideoBitrate()?.let { bitrate = bitrate.coerceAtMost(it) }
         return VideoEncoder.Spec(size.width, size.height, fps, bitrate)
     }
+
+    /**
+     * On a pair the device declares concurrent (Android 11+), ask the camera service whether
+     * both cameras can stream preview + encoder at the chosen sizes. If not, both encoder
+     * sizes are reduced to the size Android guarantees for concurrent cameras (up to
+     * 1920x1440, same shape), so the recording starts instead of failing on one camera.
+     * Returns null when nothing has to change (or the answer is unknown).
+     */
+    private fun fitConcurrentRecording(
+        cm: CameraManager,
+        frontId: String,
+        frontSpec: VideoEncoder.Spec,
+        rearId: String,
+        rearSpec: VideoEncoder.Spec,
+        frontConfig: StreamConfig,
+        rearConfig: StreamConfig
+    ): Pair<VideoEncoder.Spec, VideoEncoder.Spec>? {
+        val frontPreview = CameraCapabilities.previewSize(cm, frontId, frontPreviewAspect)
+        val rearPreview = CameraCapabilities.previewSize(cm, rearId, rearPreviewAspect)
+        val supported = CameraCapabilities.isConcurrentConfigurationSupported(
+            cm, frontId, frontPreview, Size(frontSpec.width, frontSpec.height),
+            rearId, rearPreview, Size(rearSpec.width, rearSpec.height)
+        )
+        if (supported != false) return null
+        fun reduce(id: String, spec: VideoEncoder.Spec, config: StreamConfig): VideoEncoder.Spec {
+            if (spec.width <= CameraCapabilities.CONCURRENT_MAX_WIDTH &&
+                spec.height <= CameraCapabilities.CONCURRENT_MAX_HEIGHT) return spec
+            val size = CameraCapabilities.concurrentSafeRecordingSize(cm, id, config.resolution.aspect) ?: return spec
+            val fps = CameraCapabilities.frameRateOptions(cm, id, size).let { rates ->
+                if (rates.isEmpty() || spec.fps in rates) spec.fps else rates.minByOrNull { abs(it - spec.fps) } ?: spec.fps
+            }
+            val bitrate = if (config.bitrate.bps > 0) spec.bitrate
+                          else MediaCapabilities.autoVideoBitrate(size.width, size.height, fps)
+            Log.w(TAG, "Camera $id: ${spec.width}x${spec.height} not possible together with the other camera, " +
+                "recording ${size.width}x${size.height} instead")
+            return VideoEncoder.Spec(size.width, size.height, fps, bitrate)
+        }
+        val front = reduce(frontId, frontSpec, frontConfig)
+        val rear = reduce(rearId, rearSpec, rearConfig)
+        if (front == frontSpec && rear == rearSpec) return null
+        reducedForConcurrency = true
+        return front to rear
+    }
+
+    /** The last [startRecording] reduced the resolution to fit both cameras (read once by the UI). */
+    @Volatile
+    private var reducedForConcurrency = false
+
+    fun consumeReducedForConcurrency(): Boolean = reducedForConcurrency.also { reducedForConcurrency = false }
 
     private fun audioSpecFor(mic: MicCapture?, sampleRateHz: Int, bitrateKbps: Int): DualRecordingSession.AudioSpec? {
         if (mic == null || !mic.isCapturing.get()) {

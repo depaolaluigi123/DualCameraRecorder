@@ -5,6 +5,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.camera2.*
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -182,10 +184,18 @@ class CameraController(
             }, handler)
         } catch (e: SecurityException) {
             Log.e(TAG, "No camera permission for $cameraId: ${e.message}")
-            onError?.invoke(-1, "No camera permission")
+            onError?.invoke(ERROR_PERMISSION, "No camera permission")
+        } catch (e: CameraAccessException) {
+            Log.e(TAG, "Failed to open camera $cameraId: reason=${e.reason} ${e.message}")
+            val code = when (e.reason) {
+                CameraAccessException.MAX_CAMERAS_IN_USE -> CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE
+                CameraAccessException.CAMERA_IN_USE -> CameraDevice.StateCallback.ERROR_CAMERA_IN_USE
+                else -> ERROR_OPEN_FAILED
+            }
+            onError?.invoke(code, "Failed to open camera: ${e.message}")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to open camera $cameraId: ${e.message}")
-            onError?.invoke(-1, "Failed to open camera: ${e.message}")
+            onError?.invoke(ERROR_OPEN_FAILED, "Failed to open camera: ${e.message}")
         }
     }
 
@@ -216,6 +226,22 @@ class CameraController(
         }
     }
 
+    /**
+     * Surface sharing for the two preview surfaces (main + fullscreen): both get the frames
+     * of ONE camera stream instead of two. Cleared for good on this controller when a
+     * shared configuration is refused, so the next attempt uses separate streams.
+     */
+    @Volatile
+    private var previewSharingAllowed: Boolean =
+        !CameraCapabilities.isLegacy(cameraManager, cameraId)
+
+    /**
+     * Configure the capture session. The two preview surfaces share one stream when
+     * possible ([previewSharingAllowed]): the session then has at most two streams
+     * (preview + encoder), the combination Android guarantees for two cameras running
+     * at the same time. Three streams per camera (six in total) is what made many
+     * camera pairs fail to configure.
+     */
     @WorkerThread
     fun createCaptureSession() {
         afScanActive = false
@@ -224,32 +250,87 @@ class CameraController(
             return
         }
 
-        val surfaces = listOfNotNull(previewSurface, previewSurfaceSecondary, recordSurface, imageReaderSurface)
-        if (surfaces.isEmpty()) {
+        val previews = listOfNotNull(previewSurface, previewSurfaceSecondary)
+        val others = listOfNotNull(recordSurface, imageReaderSurface)
+        if (previews.isEmpty() && others.isEmpty()) {
             Log.e(TAG, "No surfaces to create capture session")
             return
         }
 
+        var shared = previews.size > 1 && previewSharingAllowed
+        var outputs = if (shared) sharedOutputs(previews, others) else null
+        if (shared && (outputs == null || !isSessionSupported(device, outputs))) {
+            previewSharingAllowed = false
+            shared = false
+        }
+        if (!shared) outputs = (previews + others).map { OutputConfiguration(it) }
+
         try {
-            @Suppress("DEPRECATION")
-            device.createCaptureSession(surfaces, object : CameraCaptureSession.StateCallback() {
+            device.createCaptureSessionByOutputConfigurations(outputs!!, object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(session: CameraCaptureSession) {
                     if (closed) {
                         try { session.close() } catch (_: Exception) {}
                         return
                     }
+                    Log.d(TAG, "Session configured on $cameraId: ${outputs.size} streams " +
+                        "(shared previews=$shared, record=${recordSurface != null})")
                     captureSession = session
                     startPreview()
                 }
 
                 override fun onConfigureFailed(session: CameraCaptureSession) {
+                    if (shared && !closed && cameraDevice === device) {
+                        // Surface sharing refused: retry once with separate preview streams.
+                        Log.w(TAG, "Shared preview session refused on $cameraId: retrying with separate streams")
+                        previewSharingAllowed = false
+                        createCaptureSession()
+                        return
+                    }
                     Log.e(TAG, "Capture session configuration failed for $cameraId")
-                    onError?.invoke(-1, "Capture session failed")
+                    onError?.invoke(ERROR_CONFIGURE_FAILED, "Capture session failed")
                 }
             }, handler)
         } catch (e: Exception) {
+            // Thrown synchronously: abandoned surface (view destroyed), device already closed
+            // or disconnected. Temporary, not a refused stream configuration.
             Log.e(TAG, "Failed to create capture session: ${e.message}")
-            onError?.invoke(-1, "Failed to create capture session: ${e.message}")
+            onError?.invoke(ERROR_OPEN_FAILED, "Failed to create capture session: ${e.message}")
+        }
+    }
+
+    /** One shared output for the preview surfaces, one output per other surface (null if refused). */
+    private fun sharedOutputs(previews: List<Surface>, others: List<Surface>): List<OutputConfiguration>? = try {
+        val preview = OutputConfiguration(previews.first()).apply {
+            enableSurfaceSharing()
+            previews.drop(1).forEach { addSurface(it) }
+        }
+        listOf(preview) + others.map { OutputConfiguration(it) }
+    } catch (e: Exception) {
+        Log.w(TAG, "Surface sharing not available on $cameraId: ${e.message}")
+        null
+    }
+
+    /**
+     * Ask the device whether it accepts [outputs] before trying (Android 12+), so a refused
+     * configuration never reaches the HAL. True when the answer is unknown.
+     */
+    private fun isSessionSupported(device: CameraDevice, outputs: List<OutputConfiguration>): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) return true
+        return try {
+            val config = SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR,
+                outputs,
+                java.util.concurrent.Executor { it.run() },
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {}
+                    override fun onConfigureFailed(session: CameraCaptureSession) {}
+                }
+            )
+            device.isSessionConfigurationSupported(config).also {
+                if (!it) Log.w(TAG, "Shared preview configuration not supported on $cameraId")
+            }
+        } catch (e: Exception) {
+            true
         }
     }
 
@@ -699,8 +780,13 @@ class CameraController(
     companion object {
         const val TAG = "CameraController"
 
-        /** Error code passed to [onError] when the device was disconnected. */
+        /** Error codes passed to [onError] besides the CameraDevice.StateCallback ones. */
+        const val ERROR_OPEN_FAILED = -1
+        /** The device was disconnected (another client, or a conflicting camera of this app). */
         const val ERROR_DISCONNECTED = -2
+        /** The capture session (stream configuration) was refused. */
+        const val ERROR_CONFIGURE_FAILED = -3
+        const val ERROR_PERMISSION = -4
 
         /** Size of the tap-to-focus region relative to the visible sensor area. */
         private const val REGION_FRACTION = 0.12f

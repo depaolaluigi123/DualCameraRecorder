@@ -468,6 +468,9 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     Toast.makeText(this, R.string.recording_started, Toast.LENGTH_SHORT).show()
                 }
+                if (dualCameraRecorder.consumeReducedForConcurrency()) {
+                    Toast.makeText(this, R.string.recording_resolution_reduced, Toast.LENGTH_LONG).show()
+                }
             }
         }
         dualCameraRecorder.onRecordingStopped = { frontFile, rearFile, error ->
@@ -619,6 +622,16 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             Log.d(TAG, "btnRestoreCameras: restarting preview")
+            // An explicit restore also retries the selected pair if it was remembered as
+            // not working together (the failure may have been temporary).
+            settingsStore.config.value.let { cfg ->
+                if (cfg.frontCameraId.isNotEmpty() && cfg.rearCameraId.isNotEmpty() &&
+                    preferences.isCameraPairIncompatible(cfg.frontCameraId, cfg.rearCameraId)
+                ) {
+                    preferences.setCameraPairIncompatible(cfg.frontCameraId, cfg.rearCameraId, false)
+                    syncLocalFromStore(cfg)
+                }
+            }
             // Use restartPreview() — the exact same path the camera-spinner
             // callback takes when the user changes a camera. That path is the
             // proven-working one for "re-open the cameras and show the live
@@ -1884,10 +1897,20 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val defaultFront = frontCameraOptions.firstOrNull()?.cameraId ?: ""
-        // Prefer a rear camera not already known to be incompatible with the front one.
-        val defaultRear = (rearCameraOptions.firstOrNull { !preferences.isCameraPairIncompatible(defaultFront, it.cameraId) }
-            ?: rearCameraOptions.firstOrNull())?.cameraId ?: ""
+        // Prefer a pair the device declares it can stream together (Android 11+,
+        // CameraManager.getConcurrentCameraIds), then a rear camera not already known to be
+        // incompatible with the first front one.
+        val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val declaredPair = frontCameraOptions.asSequence().flatMap { f ->
+            rearCameraOptions.asSequence().map { r -> f.cameraId to r.cameraId }
+        }.firstOrNull { (f, r) ->
+            CameraCapabilities.isDeclaredConcurrentPair(cm, f, r) && !preferences.isCameraPairIncompatible(f, r)
+        }
+        val defaultFront = declaredPair?.first ?: frontCameraOptions.firstOrNull()?.cameraId ?: ""
+        val defaultRear = declaredPair?.second
+            ?: (rearCameraOptions.firstOrNull { !preferences.isCameraPairIncompatible(defaultFront, it.cameraId) }
+                ?: rearCameraOptions.firstOrNull())?.cameraId ?: ""
+        Log.d(TAG, "Default camera pair: front=$defaultFront rear=$defaultRear (declared concurrent=${declaredPair != null})")
         if (defaultFront.isNotEmpty()) settingsStore.updateFrontCameraId(defaultFront)
         if (defaultRear.isNotEmpty()) settingsStore.updateRearCameraId(defaultRear)
 

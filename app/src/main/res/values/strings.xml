@@ -37,6 +37,7 @@
     <string name="stop_recording">Stop</string>
     <string name="recording_in_progress">Recording…</string>
     <string name="recording_started">Recording started</string>
+    <string name="recording_resolution_reduced">This phone cannot record both cameras at the chosen resolution: recording at a lower resolution</string>
     <string name="recording_stopped">Recording stopped</string>
     <string name="recording_elapsed_default">00:00</string>
     <string name="recorded_files">Saved: %1$s</string>
