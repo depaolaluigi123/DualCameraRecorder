@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// CI (.github/workflows/build.yml): versionName from the tag with
+// -PappVersionName=X. Without it the build behaves as before.
+val ciVersionName: String? = findProperty("appVersionName")?.toString()?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.dualcamerarecording"
     compileSdk = 34
@@ -12,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0.0"
+        versionName = ciVersionName ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -52,13 +56,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-service:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
-
-    // CameraX dependencies (for potential future use, not used in this project but for compatibility)
-    val cameraVersion = "1.3.4"
-    implementation("androidx.camera:camera-core:$cameraVersion")
-    implementation("androidx.camera:camera-camera2:$cameraVersion")
-    implementation("androidx.camera:camera-lifecycle:$cameraVersion")
-    implementation("androidx.camera:camera-view:$cameraVersion")
 
     // Test dependencies
     testImplementation("junit:junit:4.13.2")
