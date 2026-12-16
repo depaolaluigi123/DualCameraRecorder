@@ -1,10 +1,43 @@
-# Dual Camera Recorder
+<p align="center">
+  <img src="readme-images/icon.png" width="128" height="128" alt="Dual Camera Recorder icon">
+</p>
 
-An offline, single-device Android application that records video from the **front and rear cameras simultaneously** into two separate MP4 files, with a synchronized audio track captured from the device microphone.
+<h1 align="center">Dual Camera Recorder</h1>
+
+<p align="center">
+  An offline, single-device Android application that records video from the <b>front and rear cameras simultaneously</b> into two separate MP4 files, with a synchronized audio track captured from the device microphone.
+</p>
 
 The app is built around the **Camera2 API** and **`MediaCodec` + `MediaMuxer`** (two H.264 encoders and one shared stereo AAC encoder). While recording it runs a foreground service, so the recording is not interrupted when the activity is in the background or the screen is off.
 
 ---
+
+## Screenshots
+
+<div align="center">
+
+<table align="center">
+<tr>
+<td align="center"><a href="readme-images/main.png"><img src="readme-images/main.png" width="320" alt="Main screen"></a></td>
+<td align="center"><a href="readme-images/preview-and-controls.png"><img src="readme-images/preview-and-controls.png" width="320" alt="Preview and manual controls"></a></td>
+</tr>
+<tr>
+<td align="center">Main screen: camera selection and live preview of both cameras</td>
+<td align="center">Zoom, Record, audio meter and manual controls for front and rear cameras</td>
+</tr>
+<tr>
+<td align="center"><a href="readme-images/video-audio-quality.png"><img src="readme-images/video-audio-quality.png" width="320" alt="Video and audio quality"></a></td>
+<td align="center"><a href="readme-images/fullscreen-preview.png"><img src="readme-images/fullscreen-preview.png" width="320" alt="Fullscreen preview"></a></td>
+</tr>
+<tr>
+<td align="center">Rear camera resolution, FPS, bitrate and audio settings</td>
+<td align="center">Fullscreen preview with front and rear cameras</td>
+</tr>
+</table>
+
+---
+
+</div>
 
 ## Key features
 

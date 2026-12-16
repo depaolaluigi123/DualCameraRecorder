@@ -1,10 +1,43 @@
-# Dual Camera Recorder
+<p align="center">
+  <img src="readme-images/icon.png" width="128" height="128" alt="Icona Dual Camera Recorder">
+</p>
 
-Un'applicazione Android offline e standalone che registra video dalla **fotocamera anteriore e posteriore contemporaneamente** in due file MP4 separati, con una traccia audio sincronizzata catturata dal microfono del dispositivo.
+<h1 align="center">Dual Camera Recorder</h1>
+
+<p align="center">
+  Un'applicazione Android offline e standalone che registra video dalla <b>fotocamera anteriore e posteriore contemporaneamente</b> in due file MP4 separati, con una traccia audio sincronizzata catturata dal microfono del dispositivo.
+</p>
 
 L'app è costruita attorno all'**API Camera2** e a **`MediaCodec` + `MediaMuxer`** (due encoder H.264 e un encoder AAC stereo condiviso). Durante la registrazione gira un servizio in foreground, così la registrazione non viene interrotta quando l'activity passa in background o lo schermo si spegne.
 
 ---
+
+## Schermate
+
+<div align="center">
+
+<table align="center">
+<tr>
+<td align="center"><a href="readme-images/main.png"><img src="readme-images/main.png" width="320" alt="Schermata principale"></a></td>
+<td align="center"><a href="readme-images/preview-and-controls.png"><img src="readme-images/preview-and-controls.png" width="320" alt="Anteprima e controlli manuali"></a></td>
+</tr>
+<tr>
+<td align="center">Schermata principale: scelta fotocamere e anteprima live di entrambe</td>
+<td align="center">Zoom, Registra, misuratore audio e controlli manuali per anteriore e posteriore</td>
+</tr>
+<tr>
+<td align="center"><a href="readme-images/video-audio-quality.png"><img src="readme-images/video-audio-quality.png" width="320" alt="Qualità video e audio"></a></td>
+<td align="center"><a href="readme-images/fullscreen-preview.png"><img src="readme-images/fullscreen-preview.png" width="320" alt="Anteprima a schermo intero"></a></td>
+</tr>
+<tr>
+<td align="center">Risoluzione fotocamera posteriore, FPS, bitrate e impostazioni audio</td>
+<td align="center">Anteprima a schermo intero con fotocamere anteriore e posteriore</td>
+</tr>
+</table>
+
+---
+
+</div>
 
 ## Funzionalità principali
 
