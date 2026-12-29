@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Keep the settings from the CodeRabbit web app for everything not set here.
+inheritance: true
+reviews:
+  auto_review:
+    # Review a pull request when it is opened, not again on every push.
+    # Ask for another review with a "@coderabbitai review" comment.
+    auto_incremental_review: false
